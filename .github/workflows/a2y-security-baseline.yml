@@ -13,10 +13,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-          fetch-depth: 1
+      - name: Fetch exact public commit without submodule traversal
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q .
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if git ls-tree -r HEAD | grep -q '^160000 '; then
+            echo "::warning::Gitlink contents are not included in this parent repository scan."
+          fi
       - name: Scan tracked snapshot without publishing findings
         shell: bash
         run: |
@@ -35,4 +43,10 @@ jobs:
             echo "::error::Secret scanner failed (exit $rc); investigate runner and scanner configuration."
             exit 1
           fi
-          echo "Tracked snapshot passed secret scanning."
+          echo "Tracked parent snapshot passed secret scanning."
+          if git ls-tree -r HEAD | grep -q '^160000 '; then
+            if [ ! -f .gitmodules ]; then
+              echo "::error::Unconfigured Git submodule reference; repository coverage is incomplete."
+              exit 1
+            fi
+          fi
