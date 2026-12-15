@@ -1,0 +1,52 @@
+name: A2Y Security Baseline
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  secret-scan:
+    name: Secret scanning (Gitleaks)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Fetch exact public commit without submodule traversal
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q .
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if git ls-tree -r HEAD | grep -q '^160000 '; then
+            echo "::warning::Gitlink contents are not included in this parent repository scan."
+          fi
+      - name: Scan tracked snapshot without publishing findings
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=ghcr.io/gitleaks/gitleaks@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb
+          scan="$(mktemp -d)"
+          trap 'rm -rf "$scan"' EXIT
+          git archive HEAD | tar -x -C "$scan"
+          docker pull "$image"
+          rc=0
+          docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$scan:/scan:ro" -w /scan "$image" dir /scan --redact=100 --no-banner --exit-code 42 >/dev/null 2>&1 || rc=$?
+          if [ "$rc" -eq 42 ]; then
+            echo "::error::Potential secret detected. Run Gitleaks locally with redaction to investigate."
+            exit 1
+          elif [ "$rc" -ne 0 ]; then
+            echo "::error::Secret scanner failed (exit $rc); investigate runner and scanner configuration."
+            exit 1
+          fi
+          echo "Tracked parent snapshot passed secret scanning."
+          if git ls-tree -r HEAD | grep -q '^160000 '; then
+            if [ ! -f .gitmodules ]; then
+              echo "::error::Unconfigured Git submodule reference; repository coverage is incomplete."
+              exit 1
+            fi
+          fi
